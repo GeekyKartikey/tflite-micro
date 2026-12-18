@@ -14,6 +14,8 @@ limitations under the License.
 ==============================================================================*/
 
 #include <cstdint>
+#include <limits>
+#include <type_traits>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
@@ -78,11 +80,15 @@ void ValidateAddGoldens(TfLiteTensor* tensors, int tensors_size,
   micro::KernelRunner runner(registration, tensors, tensors_size, inputs_array,
                              outputs_array, &builtin_data);
 
-  EXPECT_EQ(kTfLiteOk, runner.InitAndPrepare());
-  EXPECT_EQ(kTfLiteOk, runner.Invoke());
+  ASSERT_EQ(kTfLiteOk, runner.InitAndPrepare());
+  ASSERT_EQ(kTfLiteOk, runner.Invoke());
 
   for (int i = 0; i < output_size; ++i) {
-    EXPECT_NEAR(golden[i], output[i], tolerance);
+    if constexpr (std::is_floating_point_v<T>) {
+      EXPECT_NEAR(golden[i], output[i], tolerance);
+    } else {
+      EXPECT_EQ(golden[i], output[i]);
+    }
   }
 }
 
@@ -107,10 +113,11 @@ void TestAddFloat(int* input1_dims_data, const float* input1_data,
                      ElementCount(*output_dims), activation);
 }
 
-void TestAddInt32(int* input1_dims_data, const int32_t* input1_data,
-                  int* input2_dims_data, const int32_t* input2_data,
-                  int* output_dims_data, const int32_t* expected_output,
-                  TfLiteFusedActivation activation, int32_t* output_data) {
+template <typename T>
+void TestAddInteger(int* input1_dims_data, const T* input1_data,
+                    int* input2_dims_data, const T* input2_data,
+                    int* output_dims_data, const T* expected_output,
+                    TfLiteFusedActivation activation, T* output_data) {
   TfLiteIntArray* input1_dims = IntArrayFromInts(input1_dims_data);
   TfLiteIntArray* input2_dims = IntArrayFromInts(input2_dims_data);
   TfLiteIntArray* output_dims = IntArrayFromInts(output_dims_data);
@@ -246,10 +253,69 @@ TEST(AddTest, Int32AddNoActivation) {
   const int32_t golden_values[] = {1, 2147483647, -2147483648, 419644487};
   constexpr int kOutputDimsCount = 4;
   int32_t output_data[kOutputDimsCount];
-  tflite::testing::TestAddInt32(inout_shape, input1_values, inout_shape,
-                                input2_values, inout_shape, golden_values,
-                                kTfLiteActNone, output_data);
+  tflite::testing::TestAddInteger(inout_shape, input1_values, inout_shape,
+                                  input2_values, inout_shape, golden_values,
+                                  kTfLiteActNone, output_data);
 }
+
+// These backends have their own ADD registration without INT64 support.
+#if !defined(CMSIS_NN) && !defined(XTENSA) && !defined(ARC_MLI)
+TEST(AddTest, Int64AddScalars) {
+  int scalar_shape[] = {0};
+  const int64_t input1_values[] = {int64_t{1} << 60};
+  const int64_t input2_values[] = {1};
+  const int64_t golden_values[] = {(int64_t{1} << 60) + 1};
+  int64_t output_data[1];
+
+  tflite::testing::TestAddInteger(scalar_shape, input1_values, scalar_shape,
+                                  input2_values, scalar_shape, golden_values,
+                                  kTfLiteActNone, output_data);
+}
+
+TEST(AddTest, Int64AddWrapsAtSignedLimits) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  int inout_shape[] = {1, 2};
+  const int64_t input1_values[] = {kMax, kMin};
+  const int64_t input2_values[] = {1, -1};
+  const int64_t golden_values[] = {kMin, kMax};
+  int64_t output_data[2];
+
+  tflite::testing::TestAddInteger(inout_shape, input1_values, inout_shape,
+                                  input2_values, inout_shape, golden_values,
+                                  kTfLiteActNone, output_data);
+}
+
+TEST(AddTest, Int64AddBroadcastsAndWrapsAtSignedLimits) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  int input1_shape[] = {2, 2, 1};
+  int input2_shape[] = {2, 1, 2};
+  int output_shape[] = {2, 2, 2};
+  const int64_t input1_values[] = {kMax, kMin};
+  const int64_t input2_values[] = {1, -1};
+  const int64_t golden_values[] = {kMin, kMax - 1, kMin + 1, kMax};
+  int64_t output_data[4];
+
+  tflite::testing::TestAddInteger(input1_shape, input1_values, input2_shape,
+                                  input2_values, output_shape, golden_values,
+                                  kTfLiteActNone, output_data);
+}
+
+TEST(AddTest, Int64AddAppliesReluAfterWrapping) {
+  constexpr int64_t kMin = std::numeric_limits<int64_t>::min();
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  int inout_shape[] = {1, 2};
+  const int64_t input1_values[] = {kMax, kMin};
+  const int64_t input2_values[] = {1, -1};
+  const int64_t golden_values[] = {0, kMax};
+  int64_t output_data[2];
+
+  tflite::testing::TestAddInteger(inout_shape, input1_values, inout_shape,
+                                  input2_values, inout_shape, golden_values,
+                                  kTfLiteActRelu, output_data);
+}
+#endif  // !defined(CMSIS_NN) && !defined(XTENSA) && !defined(ARC_MLI)
 
 TEST(AddTest, QuantizedAddNoActivationInt8) {
   const float scales[] = {0.25, 0.5, 1.0};

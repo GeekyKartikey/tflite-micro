@@ -31,6 +31,14 @@ namespace micro {
 namespace reference_ops {
 
 template <typename T>
+inline T AddUnquantizedValues(T a, T b) {
+  if constexpr (std::is_same_v<T, int64_t>) {
+    return WrappingAdd(a, b);
+  }
+  return a + b;
+}
+
+template <typename T>
 inline void Add(const ArithmeticParams& params,
                 const RuntimeShape& input1_shape, const T* input1_data,
                 const RuntimeShape& input2_shape, const T* input2_data,
@@ -42,7 +50,8 @@ inline void Add(const ArithmeticParams& params,
       MatchingElementsSize(input1_shape, input2_shape, output_shape);
   for (int i = 0; i < flat_size; ++i) {
     output_data[i] = ActivationFunctionWithMinMax<T>(
-        input1_data[i] + input2_data[i], activation_min, activation_max);
+        AddUnquantizedValues(input1_data[i], input2_data[i]), activation_min,
+        activation_max);
   }
 }
 
@@ -281,8 +290,8 @@ BroadcastAdd6DSlow(const ArithmeticParams& params,
   T activation_min, activation_max;
   GetActivationParams(params, &activation_min, &activation_max);
   auto op = [activation_min, activation_max](T a, T b) {
-    return ActivationFunctionWithMinMax<T>(a + b, activation_min,
-                                           activation_max);
+    return ActivationFunctionWithMinMax<T>(AddUnquantizedValues(a, b),
+                                           activation_min, activation_max);
   };
   BroadcastBinaryOpSimple(input1_shape, input1_data, input2_shape, input2_data,
                           output_shape, output_data, op);
